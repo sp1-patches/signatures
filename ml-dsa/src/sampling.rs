@@ -17,7 +17,7 @@ fn bit_set(z: &[u8], i: usize) -> bool {
 }
 
 // Algorithm 14 CoeffFromThreeBytes
-fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
+pub(crate) fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
     let b0: Int = b[0].into();
     let b1: Int = b[1].into();
     let b2: Int = b[2].into();

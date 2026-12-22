@@ -1,7 +1,10 @@
+#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+use crate::algebra::Decompose;
 use crate::{
-    algebra::{AlgebraExt, BaseField, Decompose, Elem, Polynomial, Vector},
+    algebra::{AlgebraExt, BaseField, Elem, Polynomial, Vector},
     param::{EncodedHint, SignatureParams},
 };
+#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
 use ctutils::{Choice, CtEq, CtGt, CtSelect};
 use hybrid_array::{
     Array,
@@ -17,6 +20,30 @@ fn make_hint<TwoGamma2: Unsigned>(z: Elem, r: Elem) -> bool {
     r1 != v1
 }
 
+// Only verification uses this operation. All inputs are public. Rounding
+// half-way cases down gives a high part in 0..=m. At the top interval the
+// unwrapped multiple is q-1, so r cannot exceed it and the low part is
+// always negative. Reduce modulo m after applying the hint.
+#[cfg(any(test, all(target_vendor = "succinct", target_os = "zkvm")))]
+#[inline(always)]
+fn public_hint<TwoGamma2: Unsigned>(hint: bool, r: Elem) -> Elem {
+    let step = TwoGamma2::U32;
+    let m = (BaseField::Q - 1) / step;
+    let high = (r.0 + step / 2 - 1) / step;
+    let adjusted = if !hint {
+        high
+    } else if r.0 > high * step {
+        high + 1
+    } else {
+        high + m - 1
+    };
+    Elem::new(adjusted % m)
+}
+
+#[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+use public_hint as use_hint;
+
+#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
 /// Algorithm 40 `UseHint`: returns the high bits of `r` adjusted according to hint `h`.
 ///
 /// All branches are replaced with constant-time selection to avoid
@@ -166,6 +193,21 @@ where
 mod test {
     use super::*;
     use crate::{MlDsa44, MlDsa65, ParameterSet};
+
+    #[test]
+    #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+    fn public_hint_matches_reference() {
+        fn check<Step: Unsigned>() {
+            for x in 0..BaseField::Q {
+                for h in [false, true] {
+                    let r = Elem::new(x);
+                    assert_eq!(public_hint::<Step>(h, r), use_hint::<Step>(h, r));
+                }
+            }
+        }
+        check::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        check::<<MlDsa65 as ParameterSet>::TwoGamma2>(); // ML-DSA-87 uses the same step.
+    }
 
     #[test]
     fn use_hint_arithmetic() {

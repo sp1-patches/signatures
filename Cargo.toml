@@ -70,6 +70,7 @@ unnecessary_safety_comment = "warn"
 unwrap_used = "warn"
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_vendor, values("succinct"))'] }
 missing_copy_implementations = "warn"
 missing_debug_implementations = "warn"
 missing_docs = "warn"

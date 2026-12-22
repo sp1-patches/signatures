@@ -1,14 +1,18 @@
 //! ML-DSA signature verification.
 
+#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+use crate::ntt::{Ntt, NttInverse};
 use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
     algebra::{Elem, NttMatrix, NttVector, Vector},
     crypto::H,
-    ntt::{Ntt, NttInverse},
     param::ParameterSet,
     param::VerifyingKeySize,
     sampling::{expand_a, sample_in_ball},
 };
+#[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+mod sp1;
+
 use common::{Key, KeyExport, KeyInit, KeySizeUser};
 use module_lattice::MaybeBox;
 use shake::Shake256;
@@ -27,10 +31,11 @@ pub struct VerifyingKey<P: ParameterSet> {
     precomputed_values: MaybeBox<PrecomputedValues<P>>,
 }
 
-/// Cached values derived from `rho` and `t1` at key construction time to avoid re-expanding them
-/// when verifying signatures.
+/// Cached public key data. SP1 expands the matrix during verification so the
+/// sampler can consume SHAKE output together with the transformed signature.
 #[derive(Clone, Debug, PartialEq)]
 struct PrecomputedValues<P: ParameterSet> {
+    #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
     /// Expanded public matrix in NTT domain.
     A_hat: NttMatrix<P::K, P::L>,
 
@@ -42,12 +47,21 @@ struct PrecomputedValues<P: ParameterSet> {
 }
 
 impl<P: MlDsaParams> PrecomputedValues<P> {
-    fn new(t1: &Vector<P::K>, enc: &EncodedVerifyingKey<P>, A_hat: NttMatrix<P::K, P::L>) -> Self {
-        let t1_2d_hat = (Elem::new(1 << 13) * t1).ntt();
+    fn new(
+        t1: &Vector<P::K>,
+        enc: &EncodedVerifyingKey<P>,
+        _matrix: impl FnOnce() -> NttMatrix<P::K, P::L>,
+    ) -> Self {
+        let scaled = Elem::new(1 << 13) * t1;
+        #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+        let t1_2d_hat = scaled.ntt();
+        #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+        let t1_2d_hat = sp1::forward_vector(&scaled);
         let tr = H::default().absorb(enc).squeeze_new();
 
         Self {
-            A_hat,
+            #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+            A_hat: _matrix(),
             t1_2d_hat,
             tr,
         }
@@ -58,11 +72,11 @@ impl<P: MlDsaParams> VerifyingKey<P> {
     pub(crate) fn new(
         rho: B32,
         t1: Vector<P::K>,
-        A_hat: NttMatrix<P::K, P::L>,
+        matrix: impl FnOnce(&B32) -> NttMatrix<P::K, P::L>,
         enc: Option<EncodedVerifyingKey<P>>,
     ) -> Self {
         let enc = enc.unwrap_or_else(|| Self::encode_internal(&rho, &t1));
-        let precomputed_values = PrecomputedValues::new(&t1, &enc, A_hat);
+        let precomputed_values = PrecomputedValues::new(&t1, &enc, || matrix(&rho));
 
         Self {
             rho,
@@ -73,8 +87,7 @@ impl<P: MlDsaParams> VerifyingKey<P> {
 
     #[inline]
     fn new_expand_a(rho: B32, t1: Vector<P::K>, enc: Option<EncodedVerifyingKey<P>>) -> Self {
-        let A_hat = expand_a(&rho);
-        Self::new(rho, t1, A_hat, enc)
+        Self::new(rho, t1, |seed| expand_a(seed), enc)
     }
 
     /// Computes µ according to FIPS 204 for use in `ML-DSA.Sign` and `ML-DSA.Verify`.
@@ -115,12 +128,17 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         // Reconstruct w
         let c = sample_in_ball(&sigma.c_tilde, P::TAU);
 
-        let z_hat = sigma.z.ntt();
-        let c_hat = c.ntt();
-        let Az_hat = &self.precomputed_values.A_hat * &z_hat;
-        let ct1_2d_hat = &c_hat * &self.precomputed_values.t1_2d_hat;
-
-        let wp_approx = (&Az_hat - &ct1_2d_hat).ntt_inverse();
+        #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+        let wp_approx =
+            sp1::reconstruct(&self.rho, &sigma.z, &c, &self.precomputed_values.t1_2d_hat);
+        #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+        let wp_approx = {
+            let z_hat = sigma.z.ntt();
+            let c_hat = c.ntt();
+            let Az_hat = &self.precomputed_values.A_hat * &z_hat;
+            let ct1_2d_hat = &c_hat * &self.precomputed_values.t1_2d_hat;
+            (&Az_hat - &ct1_2d_hat).ntt_inverse()
+        };
         let w1p = sigma.h.use_hint(&wp_approx);
 
         let w1p_tilde = P::encode_w1(&w1p);

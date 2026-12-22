@@ -81,7 +81,7 @@ impl<P: MlDsaParams> SigningKey<P> {
         let tr: B64 = H::default().absorb(&enc).squeeze_new();
 
         #[cfg(feature = "alloc")]
-        let verifying_key = VerifyingKey::new(rho.clone(), t1, A_hat.clone(), Some(enc));
+        let verifying_key = VerifyingKey::new(rho.clone(), t1, |_| A_hat.clone(), Some(enc));
 
         let expanded_key = ExpandedSigningKey::new(rho, K, tr, s1, s2, t0, A_hat);
 
@@ -580,7 +580,7 @@ impl<P: MlDsaParams> signature::Keypair for ExpandedSigningKey<P> {
         /* Discard t0 */
         let (t1, _) = t.power2round();
 
-        VerifyingKey::new(self.rho.clone(), t1, self.A_hat.clone(), None)
+        VerifyingKey::new(self.rho.clone(), t1, |_| self.A_hat.clone(), None)
     }
 }
 
