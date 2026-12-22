@@ -54,6 +54,8 @@ mod ntt;
 mod param;
 mod sampling;
 mod signing;
+#[cfg(any(test, all(target_vendor = "succinct", target_os = "zkvm")))]
+mod sp1_decode;
 mod verifying;
 
 pub use crate::{
@@ -67,8 +69,10 @@ pub use signature::{self, Error, Keypair, SignatureEncoding, Signer, Verifier};
 #[cfg(feature = "rand_core")]
 pub use common::Generate;
 
+#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+use crate::algebra::AlgebraExt;
 use crate::{
-    algebra::{AlgebraExt, Vector},
+    algebra::Vector,
     crypto::H,
     hint::Hint,
     param::{ParameterSet, QMinus1},
@@ -116,9 +120,13 @@ impl<P: MlDsaParams> Signature<P> {
         let (c_tilde, z, h) = P::split_sig(enc);
 
         let c_tilde = c_tilde.clone();
+        #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+        let z = MaybeBox::new(sp1_decode::decode_z::<P>(z)?);
+        #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
         let z = MaybeBox::new(P::decode_z(z));
         let h = Hint::bit_unpack(h)?;
 
+        #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
         if z.infinity_norm() >= P::GAMMA1_MINUS_BETA {
             return None;
         }
@@ -136,8 +144,8 @@ impl<'a, P: MlDsaParams> TryFrom<&'a [u8]> for Signature<P> {
     type Error = Error;
 
     fn try_from(value: &'a [u8]) -> Result<Self, Self::Error> {
-        let enc = EncodedSignature::<P>::try_from(value).map_err(|_| Error::new())?;
-        Self::decode(&enc).ok_or(Error::new())
+        let enc = <&EncodedSignature<P>>::try_from(value).map_err(|_| Error::new())?;
+        Self::decode(enc).ok_or(Error::new())
     }
 }
 

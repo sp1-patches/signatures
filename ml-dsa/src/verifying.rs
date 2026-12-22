@@ -1,17 +1,22 @@
 //! ML-DSA signature verification.
 
-#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
-use crate::ntt::{Ntt, NttInverse};
 use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
-    algebra::{Elem, NttMatrix, NttVector, Vector},
+    algebra::{NttMatrix, Vector},
     crypto::H,
     param::ParameterSet,
     param::VerifyingKeySize,
     sampling::{expand_a, sample_in_ball},
 };
+#[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
+use crate::{
+    algebra::{Elem, NttVector},
+    ntt::{Ntt, NttInverse},
+};
 #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
 mod sp1;
+#[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+use sp1::NttVector;
 
 use common::{Key, KeyExport, KeyInit, KeySizeUser};
 use module_lattice::MaybeBox;
@@ -52,11 +57,11 @@ impl<P: MlDsaParams> PrecomputedValues<P> {
         enc: &EncodedVerifyingKey<P>,
         _matrix: impl FnOnce() -> NttMatrix<P::K, P::L>,
     ) -> Self {
-        let scaled = Elem::new(1 << 13) * t1;
         #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
-        let t1_2d_hat = scaled.ntt();
+        let t1_2d_hat = (Elem::new(1 << 13) * t1).ntt();
         #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
-        let t1_2d_hat = sp1::forward_vector(&scaled);
+        // t1 is 10 bits, so scaling by 2^13 produces at most q-1.
+        let t1_2d_hat = sp1::forward_vector(t1, 13);
         let tr = H::default().absorb(enc).squeeze_new();
 
         Self {
@@ -129,17 +134,16 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         let c = sample_in_ball(&sigma.c_tilde, P::TAU);
 
         #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
-        let wp_approx =
-            sp1::reconstruct(&self.rho, &sigma.z, &c, &self.precomputed_values.t1_2d_hat);
+        let w1p = sp1::reconstruct_w1(&self.rho, sigma, &c, &self.precomputed_values.t1_2d_hat);
         #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
-        let wp_approx = {
+        let w1p = {
             let z_hat = sigma.z.ntt();
             let c_hat = c.ntt();
             let Az_hat = &self.precomputed_values.A_hat * &z_hat;
             let ct1_2d_hat = &c_hat * &self.precomputed_values.t1_2d_hat;
-            (&Az_hat - &ct1_2d_hat).ntt_inverse()
+            let wp_approx = (&Az_hat - &ct1_2d_hat).ntt_inverse();
+            sigma.h.use_hint(&wp_approx)
         };
-        let w1p = sigma.h.use_hint(&wp_approx);
 
         let w1p_tilde = P::encode_w1(&w1p);
         let cp_tilde = H::default()
@@ -187,6 +191,9 @@ impl<P: MlDsaParams> VerifyingKey<P> {
     /// Implementation of Algorithm 23: `pkDecode` from FIPS 204.
     pub fn decode(enc: &EncodedVerifyingKey<P>) -> Self {
         let (rho, t1_enc) = P::split_vk(enc);
+        #[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
+        let t1 = crate::sp1_decode::decode_t1::<P>(t1_enc);
+        #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
         let t1 = P::decode_t1(t1_enc);
         Self::new_expand_a(rho.clone(), t1, Some(enc.clone()))
     }

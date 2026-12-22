@@ -1,7 +1,7 @@
 #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
-use crate::algebra::Decompose;
+use crate::algebra::{Decompose, Polynomial};
 use crate::{
-    algebra::{AlgebraExt, BaseField, Elem, Polynomial, Vector},
+    algebra::{AlgebraExt, BaseField, Elem, Vector},
     param::{EncodedHint, SignatureParams},
 };
 #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
@@ -26,7 +26,7 @@ fn make_hint<TwoGamma2: Unsigned>(z: Elem, r: Elem) -> bool {
 // always negative. Reduce modulo m after applying the hint.
 #[cfg(any(test, all(target_vendor = "succinct", target_os = "zkvm")))]
 #[inline(always)]
-fn public_hint<TwoGamma2: Unsigned>(hint: bool, r: Elem) -> Elem {
+pub(crate) fn public_hint<TwoGamma2: Unsigned>(hint: bool, r: Elem) -> Elem {
     let step = TwoGamma2::U32;
     let m = (BaseField::Q - 1) / step;
     let high = (r.0 + step / 2 - 1) / step;
@@ -39,9 +39,6 @@ fn public_hint<TwoGamma2: Unsigned>(hint: bool, r: Elem) -> Elem {
     };
     Elem::new(adjusted % m)
 }
-
-#[cfg(all(target_vendor = "succinct", target_os = "zkvm"))]
-use public_hint as use_hint;
 
 #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
 /// Algorithm 40 `UseHint`: returns the high bits of `r` adjusted according to hint `h`.
@@ -113,6 +110,7 @@ where
             .sum()
     }
 
+    #[cfg(not(all(target_vendor = "succinct", target_os = "zkvm")))]
     pub(crate) fn use_hint(&self, r: &Vector<P::K>) -> Vector<P::K> {
         let hi = self.0.iter();
         let ri = r.0.iter();
